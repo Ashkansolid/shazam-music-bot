@@ -51,6 +51,7 @@ GFW_API_BASE = os.environ.get("GFW_API_BASE", "").rstrip("/")
 GFW_IG_KEY = os.environ.get("GFW_IG_KEY", "")
 GFW_SC_KEY = os.environ.get("GFW_SC_KEY", "")
 GFW_SP_KEY = os.environ.get("GFW_SP_KEY", "")
+GFW_MUSIC_SEARCH_KEY = os.environ.get("GFW_MUSIC_SEARCH_KEY", "")
 MAX_CONCURRENT = max(1, int(os.environ.get("MAX_CONCURRENT", "10")))
 CACHE_ENABLED = os.environ.get("CACHE_ENABLED", "1").lower() not in ("0", "false", "no")
 REACTION_EMOJI = os.environ.get("REACTION_EMOJI", "⚡")
@@ -293,6 +294,28 @@ async def fetch_instagram_video(url: str, dest: Path) -> Path:
     return dest
 
 
+async def fetch_track_gfw_music_search(query: str) -> dict | None:
+    if not (GFW_API_BASE and GFW_MUSIC_SEARCH_KEY):
+        return None
+    try:
+        client = await get_http_client()
+        async with client.get(f"{GFW_API_BASE}/music/search", params={"q": query, "api_key": GFW_MUSIC_SEARCH_KEY}) as r:
+            if r.status != 200:
+                return None
+            dr = await r.json(content_type=None)
+        tr = dr.get("track") if isinstance(dr.get("track"), dict) else {}
+        dl_url = tr.get("download_url")
+        if not dl_url:
+            return None
+        return {
+            "url": dl_url,
+            "duration": int(tr["duration"]) if tr.get("duration") else None,
+        }
+    except Exception as e:
+        log.warning("GFw music search failed: %s", e)
+        return None
+
+
 async def fetch_track_gfw_sp(spotify_url: str) -> dict | None:
     if not (GFW_API_BASE and GFW_SP_KEY and spotify_url):
         return None
@@ -445,8 +468,30 @@ async def recognize_and_send(bot: Bot, status: Message, chat_id: int, sample_pat
     query = f"{artist} - {title}" if artist else title
     safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|\r\n]+', "_", title).strip(" ._")[:48] or "track"
 
-    # 1) Prefer Spotify API if Shazam returned a Spotify track link (full length, no 30s Go+ cap)
-    sp_url = extract_spotify_url(track)
+    # 1) Prefer Music Search API (full-length MP3 tracks, no 30s cap)
+    ms_meta = await fetch_track_gfw_music_search(query)
+    if ms_meta:
+        try:
+            await status.edit_text("📤 در حال ارسال فایل MP3...")
+        except Exception:
+            pass
+        try:
+            sent = await bot.send_audio(
+                chat_id,
+                URLInputFile(ms_meta["url"], filename=f"{safe_name}.mp3"),
+                title=title[:64],
+                performer=artist[:64] if artist else None,
+                duration=ms_meta["duration"],
+                reply_to_message_id=reply_to_id,
+            )
+            if sent.audio:
+                await cache_set(track_key, sent.audio.file_id, title[:64], artist[:64] if artist else None)
+            sent_audio = True
+        except Exception as e:
+            log.warning("Shazam Music Search URLInputFile failed: %s", e)
+
+    # 2) Spotify API if Shazam returned a Spotify track link
+    sp_url = extract_spotify_url(track) if not sent_audio else None
     sp_meta = await fetch_track_gfw_sp(sp_url) if sp_url else None
     if sp_meta:
         try:
