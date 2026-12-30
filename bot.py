@@ -27,6 +27,8 @@ import psutil
 import yt_dlp
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import CommandStart
@@ -47,6 +49,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 OWNER_ID = int(os.environ.get("OWNER_ID", "227032444"))
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").rstrip("/")
 PORT = int(os.environ.get("PORT", "8086"))
+BOT_API_URL = os.environ.get("BOT_API_URL", "").rstrip("/")
 GFW_API_BASE = os.environ.get("GFW_API_BASE", "").rstrip("/")
 GFW_IG_KEY = os.environ.get("GFW_IG_KEY", "")
 GFW_SC_KEY = os.environ.get("GFW_SC_KEY", "")
@@ -62,8 +65,8 @@ DATA = Path(os.environ.get("DATA_DIR", BASE / "data"))
 DB_PATH = DATA / "bot.db"
 
 TZ = ZoneInfo("Asia/Tehran")
-MAX_BYTES = 50 * 1024 * 1024
-MAX_IN = 50 * 1024 * 1024
+MAX_BYTES = (2000 if BOT_API_URL else 50) * 1024 * 1024
+MAX_IN = (2000 if BOT_API_URL else 50) * 1024 * 1024
 INSTAGRAM_RE = re.compile(r"https?://(?:www\.|m\.)?instagram\.com/\S+", re.I)
 MONTHS = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
           "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"]
@@ -385,13 +388,12 @@ def download_track_sc(query: str, out_dir: str) -> Path | None:
         "no_warnings": True,
         "socket_timeout": 25,
         "max_filesize": MAX_BYTES,
-        "format": "bestaudio/best",
-        "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}],
+        "format": "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio/best",
     }
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.extract_info(f"scsearch1:{query}", download=True)
-        files = [p for p in Path(out_dir).iterdir() if p.is_file() and p.suffix.lower() == ".mp3"]
+        files = [p for p in Path(out_dir).iterdir() if p.is_file()]
         return max(files, key=lambda p: p.stat().st_size) if files else None
     except Exception as e:
         log.warning("SoundCloud track fetch failed: %s", e)
@@ -982,7 +984,9 @@ def build_app(bot) -> web.Application:
 
 async def main():
     await init_db()
-    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    skw = {"api": TelegramAPIServer.from_base(BOT_API_URL, is_local=True)} if BOT_API_URL else {}
+    session = AiohttpSession(**skw) if skw else None
+    bot = Bot(BOT_TOKEN, session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
     app = build_app(bot)
