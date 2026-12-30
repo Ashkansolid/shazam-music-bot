@@ -49,6 +49,7 @@ WEBAPP_URL = os.environ.get("WEBAPP_URL", "").rstrip("/")
 PORT = int(os.environ.get("PORT", "8086"))
 GFW_API_BASE = os.environ.get("GFW_API_BASE", "").rstrip("/")
 GFW_IG_KEY = os.environ.get("GFW_IG_KEY", "")
+GFW_SC_KEY = os.environ.get("GFW_SC_KEY", "")
 MAX_CONCURRENT = max(1, int(os.environ.get("MAX_CONCURRENT", "10")))
 CACHE_ENABLED = os.environ.get("CACHE_ENABLED", "1").lower() not in ("0", "false", "no")
 REACTION_EMOJI = os.environ.get("REACTION_EMOJI", "⚡")
@@ -291,6 +292,35 @@ async def fetch_instagram_video(url: str, dest: Path) -> Path:
     return dest
 
 
+async def fetch_track_gfw_sc(query: str) -> dict | None:
+    if not (GFW_API_BASE and GFW_SC_KEY):
+        return None
+    try:
+        client = await get_http_client()
+        async with client.get(f"{GFW_API_BASE}/v1/soundcloud/search", params={"q": query, "limit": 1, "api_key": GFW_SC_KEY}) as r:
+            if r.status != 200:
+                return None
+            sr = await r.json(content_type=None)
+        items = sr.get("data") if isinstance(sr.get("data"), list) else (sr.get("data") or {}).get("results") or (sr.get("data") or {}).get("tracks") or []
+        if not items or not isinstance(items[0], dict):
+            return None
+        track_url = items[0].get("soundcloud_url") or items[0].get("url")
+        if not track_url:
+            return None
+        async with client.get(f"{GFW_API_BASE}/v1/soundcloud/download", params={"url": track_url, "api_key": GFW_SC_KEY}) as r2:
+            if r2.status != 200:
+                return None
+            dr = await r2.json(content_type=None)
+        d = dr.get("data") or {}
+        dl_url = d.get("download_url") or d.get("stream_url")
+        if not dl_url:
+            return None
+        return {"url": dl_url, "duration": int(d["duration"]) if d.get("duration") else None}
+    except Exception as e:
+        log.warning("GFw SC search/download failed: %s", e)
+        return None
+
+
 def download_track_sc(query: str, out_dir: str) -> Path | None:
     opts = {
         "outtmpl": f"{out_dir}/%(id)s.%(ext)s",
@@ -378,24 +408,56 @@ async def recognize_and_send(bot: Bot, status: Message, chat_id: int, sample_pat
     except Exception:
         pass
 
-    tmp_sc = tempfile.mkdtemp(prefix="sc_")
-    try:
-        query = f"{artist} - {title}" if artist else title
-        mp3_path = await asyncio.get_running_loop().run_in_executor(None, download_track_sc, query, tmp_sc)
-        if mp3_path and mp3_path.stat().st_size <= MAX_BYTES:
-            safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|\r\n]+', "_", title).strip(" ._")[:48] or "track"
+    sent_audio = False
+    query = f"{artist} - {title}" if artist else title
+    safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|\r\n]+', "_", title).strip(" ._")[:48] or "track"
+
+    sc_meta = await fetch_track_gfw_sc(query)
+    if sc_meta:
+        try:
+            await status.edit_text("📤 در حال ارسال فایل MP3...")
+        except Exception:
+            pass
+        try:
             sent = await bot.send_audio(
-                chat_id, FSInputFile(mp3_path, filename=f"{safe_name}.mp3"),
-                title=title[:64], performer=artist[:64] if artist else None,
+                chat_id,
+                URLInputFile(sc_meta["url"], filename=f"{safe_name}.mp3"),
+                title=title[:64],
+                performer=artist[:64] if artist else None,
+                duration=sc_meta["duration"],
                 reply_to_message_id=reply_to_id,
             )
             if sent.audio:
                 await cache_set(track_key, sent.audio.file_id, title[:64], artist[:64] if artist else None)
-    finally:
-        shutil.rmtree(tmp_sc, ignore_errors=True)
+            sent_audio = True
+        except Exception as e:
+            log.warning("Shazam SC URLInputFile failed: %s", e)
+
+    if not sent_audio:
+        tmp_sc = tempfile.mkdtemp(prefix="sc_")
+        try:
+            mp3_path = await asyncio.get_running_loop().run_in_executor(None, download_track_sc, query, tmp_sc)
+            if mp3_path and mp3_path.stat().st_size <= MAX_BYTES:
+                try:
+                    await status.edit_text("📤 در حال ارسال فایل MP3...")
+                except Exception:
+                    pass
+                sent = await bot.send_audio(
+                    chat_id, FSInputFile(mp3_path, filename=f"{safe_name}.mp3"),
+                    title=title[:64], performer=artist[:64] if artist else None,
+                    reply_to_message_id=reply_to_id,
+                )
+                if sent.audio:
+                    await cache_set(track_key, sent.audio.file_id, title[:64], artist[:64] if artist else None)
+                sent_audio = True
+        finally:
+            shutil.rmtree(tmp_sc, ignore_errors=True)
 
     try:
-        await status.delete()
+        if sent_audio:
+            await status.delete()
+        else:
+            await status.edit_text(f"{E_WARN} فایل MP3 این آهنگ پیدا نشد.")
     except Exception:
         pass
     await bump("downloads")
