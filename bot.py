@@ -344,9 +344,7 @@ async def recognize_and_send(bot: Bot, status: Message, chat_id: int, sample_pat
         lines.append(f"💿 <b>آلبوم:</b> {html_lib.escape(album)}")
     if year:
         lines.append(f"📅 <b>سال:</b> {html_lib.escape(year)}")
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🎧 مشاهده در Shazam", url=shazam_url, style="primary")
-    ]]) if shazam_url else None
+    kb = None
 
     if cover:
         try:
