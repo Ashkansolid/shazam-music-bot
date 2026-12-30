@@ -257,10 +257,10 @@ async def get_http_client() -> aiohttp.ClientSession:
     return HTTP_CLIENT
 
 
-async def extract_audio_sample(src: Path, out_mp3: Path, max_sec: int = 25):
+async def extract_audio_sample(src: Path, out_mp3: Path, max_sec: int = 12):
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-y", "-i", str(src), "-t", str(max_sec),
-        "-vn", "-ac", "1", "-ar", "44100", "-b:a", "128k", str(out_mp3),
+        "-vn", "-ac", "1", "-ar", "44100", "-b:a", "96k", str(out_mp3),
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
     )
     await proc.wait()
@@ -432,6 +432,9 @@ async def recognize_and_send(bot: Bot, status: Message, chat_id: int, sample_pat
         lines.append(f"📅 <b>سال:</b> {html_lib.escape(year)}")
     kb = None
 
+    query = f"{artist} - {title}" if artist else title
+    ms_task = asyncio.create_task(fetch_track_gfw_music_search(query))
+
     if cover:
         try:
             await bot.send_photo(
@@ -446,6 +449,7 @@ async def recognize_and_send(bot: Bot, status: Message, chat_id: int, sample_pat
     track_key = hashlib.sha256(f"shazam:{artist}:{title}".lower().encode("utf-8")).hexdigest()
     cached = await cache_get(track_key)
     if cached:
+        ms_task.cancel()
         try:
             await bot.send_audio(
                 chat_id, cached["file_id"],
@@ -457,7 +461,7 @@ async def recognize_and_send(bot: Bot, status: Message, chat_id: int, sample_pat
             await send_ad(bot, chat_id)
             return
         except Exception:
-            pass
+            ms_task = asyncio.create_task(fetch_track_gfw_music_search(query))
 
     try:
         await status.delete()
@@ -466,11 +470,10 @@ async def recognize_and_send(bot: Bot, status: Message, chat_id: int, sample_pat
     status = await bot.send_message(chat_id, f"{E_LOAD} در حال دریافت فایل MP3...", reply_to_message_id=reply_to_id)
 
     sent_audio = False
-    query = f"{artist} - {title}" if artist else title
     safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|\r\n]+', "_", title).strip(" ._")[:48] or "track"
 
-    # 1) Prefer Music Search API (full-length MP3 tracks, no 30s cap)
-    ms_meta = await fetch_track_gfw_music_search(query)
+    # 1) Prefer Music Search API (already running in parallel!)
+    ms_meta = await ms_task
     if ms_meta:
         try:
             await status.edit_text("📤 در حال ارسال فایل MP3...")
