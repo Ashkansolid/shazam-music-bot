@@ -257,10 +257,10 @@ async def get_http_client() -> aiohttp.ClientSession:
     return HTTP_CLIENT
 
 
-async def extract_audio_sample(src: Path, out_mp3: Path, max_sec: int = 12):
+async def extract_audio_sample(src: Path, out_mp3: Path, max_sec: int = 20):
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-y", "-i", str(src), "-t", str(max_sec),
-        "-vn", "-ac", "1", "-ar", "44100", "-b:a", "96k", str(out_mp3),
+        "-vn", "-ac", "1", "-ar", "44100", "-b:a", "128k", str(out_mp3),
         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
     )
     await proc.wait()
