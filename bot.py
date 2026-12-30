@@ -460,9 +460,10 @@ async def recognize_and_send(bot: Bot, status: Message, chat_id: int, sample_pat
             pass
 
     try:
-        await status.edit_text(f"{E_LOAD} در حال دریافت فایل MP3...")
+        await status.delete()
     except Exception:
         pass
+    status = await bot.send_message(chat_id, f"{E_LOAD} در حال دریافت فایل MP3...", reply_to_message_id=reply_to_id)
 
     sent_audio = False
     query = f"{artist} - {title}" if artist else title
